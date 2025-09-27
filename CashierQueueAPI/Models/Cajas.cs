@@ -6,6 +6,7 @@
         public int nCaja { get; set; }
         public int seccion { get; set; }
         public bool isLogged { get; set; }
+        public bool Disponible { get; set; } = true; // NUEVO CAMPO para estado persistente
 
     }
 }

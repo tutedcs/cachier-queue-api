@@ -3,6 +3,8 @@ using System.Data.SqlClient;
 using System.Security.Cryptography;
 using System.Text;
 using Dapper;
+using Microsoft.AspNetCore.SignalR;
+using CashierQueueAPI.Hubs;
 
 namespace CashierQueueAPI.Controllers
 {
@@ -11,10 +13,12 @@ namespace CashierQueueAPI.Controllers
     public class AuthController : ControllerBase
     {
         private readonly string cadenaSQL;
+        private readonly IHubContext<GlobalHub> _hubContext;
 
-        public AuthController(IConfiguration config)
+        public AuthController(IConfiguration config, IHubContext<GlobalHub> hubContext)
         {
             cadenaSQL = config.GetConnectionString("CadenaSQL") ?? throw new ArgumentNullException(nameof(cadenaSQL), "Connection string cannot be null.");
+            _hubContext = hubContext ?? throw new ArgumentNullException(nameof(hubContext));
         }
 
         public class RegisterRequest
@@ -125,13 +129,14 @@ namespace CashierQueueAPI.Controllers
 
             await connection.ExecuteAsync(query, request);
 
-            // Insertar log de inicio de sesion
+
+            // Insertar log de inicio de sesion con hora UTC-3
             var query2 = @"
                 INSERT INTO SESIONLOG (idUsuario, idCaja, fechaLog)
-                VALUES (@idUsuario, @idCaja, GETDATE())
+                VALUES (@idUsuario, @idCaja, @fechaLog)
             ";
-
-            await connection.ExecuteAsync(query2, request);
+            var parametros = new { request.idUsuario, request.idCaja, fechaLog = DateTime.UtcNow.AddHours(-3) };
+            await connection.ExecuteAsync(query2, parametros);
 
             return Ok(new
             {
@@ -177,7 +182,7 @@ namespace CashierQueueAPI.Controllers
 
         [HttpPost]
         [Route("LogOut")]
-        public IActionResult LogOut([FromBody] LogoutRequest request)
+        public async Task<IActionResult> LogOut([FromBody] LogoutRequest request)
         {
             int idUsuario = request.idUsuario;
             try
@@ -185,22 +190,37 @@ namespace CashierQueueAPI.Controllers
                 using var conexion = new SqlConnection(cadenaSQL);
                 conexion.Open();
 
-                var idCaja = conexion.QueryFirstOrDefault<int?>(
-                    "SELECT caja FROM USUARIO WHERE idUsuario = @idUsuario AND caja IS NOT NULL",
+                // Obtener información de la caja del usuario
+                var cajaInfo = conexion.QueryFirstOrDefault<dynamic>(
+                    @"SELECT u.caja, c.nCaja, c.seccion 
+                      FROM USUARIO u 
+                      LEFT JOIN CAJAS c ON u.caja = c.idCaja 
+                      WHERE u.idUsuario = @idUsuario AND u.caja IS NOT NULL AND u.caja != 2",
                     new { idUsuario });
 
-                if (idCaja == null || idCaja == 2)
+                if (cajaInfo == null)
                 {
                     return StatusCode(404, new { code = "404", mensaje = "Usuario no encontrado o ya estaba deslogueado" });
                 }
 
-                // 2. Marcar la caja como disponible y desasignarla del usuario
+                // Marcar la caja como disponible y desasignarla del usuario
                 string query = @"
-                    UPDATE CAJAS SET isLogged = 0 WHERE idCaja = @idCaja;
+                    UPDATE CAJAS SET isLogged = 0, Disponible = 1 WHERE idCaja = @idCaja;
                     UPDATE USUARIO SET caja = 2 WHERE idUsuario = @idUsuario;
                 ";
 
-                int filasAfectadas = conexion.Execute(query, new { idUsuario, idCaja });
+                int filasAfectadas = conexion.Execute(query, new { idUsuario, idCaja = cajaInfo.caja });
+
+                // NUEVO: Notificar cambio vía SignalR
+                var seccionName = GetSeccionName(cajaInfo.seccion);
+                await _hubContext.Clients.Group(seccionName)
+                    .SendAsync("EstadoCajaChanged", new { 
+                        idCaja = cajaInfo.caja,
+                        nCaja = cajaInfo.nCaja,
+                        seccion = cajaInfo.seccion,
+                        disponible = true,
+                        timestamp = DateTime.Now
+                    });
 
                 return Ok(new { code = "200", mensaje = "Usuario deslogueado correctamente" });
             }
@@ -208,6 +228,19 @@ namespace CashierQueueAPI.Controllers
             {
                 return StatusCode(500, new { code = "500", mensaje = "Error interno: " + ex.Message });
             }
+        }
+
+        // Método auxiliar para mapear números de sección a nombres
+        private string GetSeccionName(int seccion)
+        {
+            return seccion switch
+            {
+                2 => "poker-room",    // Sección 1 o Poker Room (idSeccion = 2)
+                3 => "nucleo-1",      // Sección 2 o Nucleo 1 (idSeccion = 3)
+                4 => "nucleo-2",      // Sección 3 o Nucleo 2 (idSeccion = 4)
+                5 => "nucleo-3",      // Sección 4 o Nucleo 3 (idSeccion = 5)
+                _ => $"seccion-{seccion}"
+            };
         }
 
 

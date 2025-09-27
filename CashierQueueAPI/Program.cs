@@ -11,7 +11,7 @@ builder.Services.AddSwaggerGen();
 // Agregar SignalR
 builder.Services.AddSignalR();
 
-// Configuración de CORS
+// Configuraciï¿½n de CORS
 builder.Services.AddCors(options => {
     options.AddPolicy(name: cors, builder =>
     {
@@ -33,11 +33,8 @@ if (app.Environment.IsDevelopment())
 }
 
 app.UseHttpsRedirection();
-
-app.UseAuthorization();
-
 app.UseCors(cors);
-
+app.UseAuthorization();
 app.MapControllers();
 
 // Mapear el hub de SignalR

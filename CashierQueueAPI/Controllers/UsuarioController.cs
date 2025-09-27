@@ -217,13 +217,43 @@ namespace CashierQueueAPI.Controllers
                 using (var conexion = new SqlConnection(cadenaSQL))
                 {
                     conexion.Open();
-                    string query = @"DELETE FROM USUARIO WHERE idUsuario = @idUsuario";
-                    var parameters = new
+                    using (var transaccion = conexion.BeginTransaction())
                     {
-                        idUsuario= idUsuario
-                    };
-                    conexion.Execute(query, parameters);
-                    return StatusCode(200, new { code = "200" ,mensaje = "Usuario eliminado correctamente" });
+                        try
+                        {
+                            // Obtener la caja actual del usuario (si existe) para liberarla
+                            string obtenerCajaQuery = "SELECT caja FROM USUARIO WHERE idUsuario = @idUsuario";
+                            int? cajaActual = conexion.ExecuteScalar<int?>(obtenerCajaQuery, new { idUsuario }, transaction: transaccion);
+
+                            if (cajaActual.HasValue)
+                            {
+                                // Marcar la caja como deslogueada
+                                string desloggearCajaQuery = "UPDATE CAJAS SET isLogged = 0 WHERE idCaja = @idCaja";
+                                conexion.Execute(desloggearCajaQuery, new { idCaja = cajaActual.Value }, transaction: transaccion);
+                            }
+
+
+                            // Borrar registros de cambios de disponibilidad (CAJA_ESTADO_LOG) para evitar violaciones de FK
+                            string borrarCajaEstadoLogQuery = "DELETE FROM CAJA_ESTADO_LOG WHERE idUsuario = @idUsuario";
+                            conexion.Execute(borrarCajaEstadoLogQuery, new { idUsuario }, transaction: transaccion);
+
+                            // Borrar registros de sesión del usuario para evitar violaciones de FK
+                            string borrarSesionesQuery = "DELETE FROM SESIONLOG WHERE idUsuario = @idUsuario";
+                            conexion.Execute(borrarSesionesQuery, new { idUsuario }, transaction: transaccion);
+
+                            // Finalmente borrar el usuario
+                            string borrarUsuarioQuery = "DELETE FROM USUARIO WHERE idUsuario = @idUsuario";
+                            conexion.Execute(borrarUsuarioQuery, new { idUsuario }, transaction: transaccion);
+
+                            transaccion.Commit();
+                            return StatusCode(200, new { code = "200", mensaje = "Usuario y sus sesiones eliminados correctamente" });
+                        }
+                        catch (Exception ex)
+                        {
+                            transaccion.Rollback();
+                            return StatusCode(500, new { code = "500", mensaje = "Error al eliminar usuario", error = ex.Message });
+                        }
+                    }
                 }
             }
             catch (Exception ex)
