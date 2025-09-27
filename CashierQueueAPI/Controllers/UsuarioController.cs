@@ -232,6 +232,11 @@ namespace CashierQueueAPI.Controllers
                                 conexion.Execute(desloggearCajaQuery, new { idCaja = cajaActual.Value }, transaction: transaccion);
                             }
 
+
+                            // Borrar registros de cambios de disponibilidad (CAJA_ESTADO_LOG) para evitar violaciones de FK
+                            string borrarCajaEstadoLogQuery = "DELETE FROM CAJA_ESTADO_LOG WHERE idUsuario = @idUsuario";
+                            conexion.Execute(borrarCajaEstadoLogQuery, new { idUsuario }, transaction: transaccion);
+
                             // Borrar registros de sesión del usuario para evitar violaciones de FK
                             string borrarSesionesQuery = "DELETE FROM SESIONLOG WHERE idUsuario = @idUsuario";
                             conexion.Execute(borrarSesionesQuery, new { idUsuario }, transaction: transaccion);
